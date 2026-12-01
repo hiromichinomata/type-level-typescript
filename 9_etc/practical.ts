@@ -179,10 +179,11 @@ const exhaustiveDemo: _ExhaustiveDemo = (rd) => {
   }
 }
 
-// c) XOR（相互排他的な props セット）
+// c) XOR（相互排他的な props セット：共通キーは残し、片方だけのキーを禁止）
+type Without<T, U> = { [K in Exclude<keyof T, keyof U>]?: never }
 type XOR<A, B> =
-  | (A & { [K in keyof B]?: never })
-  | (B & { [K in keyof A]?: never })
+  | (A & Without<B, A>)
+  | (B & Without<A, B>)
 
 /** DOM の `Range` と名前が被るため別名に（Date フィルタの XOR） */
 type DateRange =
@@ -199,17 +200,12 @@ type ButtonBaseProps = {
 type AnchorLike = ButtonBaseProps & {
   as: 'a'
   href: string
-  /** <button> 側と排他 */
-  type?: never
 }
 type ButtonLike = ButtonBaseProps & {
   as?: 'button' // default
   type?: 'button' | 'submit'
-  /** <a> 側と排他 */
-  href?: never
 }
-/** `as` を共有するので XOR のキー never パターンだと壊れる → 判別ユニオンで表現 */
-type ButtonProps = AnchorLike | ButtonLike
+type ButtonProps = XOR<AnchorLike, ButtonLike>
 
 const primaryButton = {
   as: 'button',

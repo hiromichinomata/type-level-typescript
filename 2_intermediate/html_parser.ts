@@ -102,20 +102,24 @@ type ParseOneAttr<
     : never
 )
 
-// Parse attributes until '>' or '/>'
+// Parse attributes until '>' or '/>': returns [Attrs, SelfClosing, Rest]
 type ParseAttrs<
   S extends string,
   Acc extends readonly Attr<any, any>[] = []
 > =
   TrimLeft<S> extends ''
-    ? [Acc, '']
-    : TrimLeft<S> extends `/>${infer Rest}` // stop
-      ? [Acc, Rest]
-      : TrimLeft<S> extends `>${infer Rest}`
-        ? [Acc, Rest]
-        : ParseOneAttr<S> extends [infer A extends Attr<any, any>, infer RestNext extends string]
-          ? ParseAttrs<RestNext, readonly [...Acc, A]>
-          : [Acc, S] // fallthrough（異常系はここで止める）
+    ? never
+    : TrimLeft<S> extends `/>${infer Rest}` // self-closing
+      ? [Acc, true, Rest]
+      : TrimLeft<S> extends `>${infer Rest}` // normal close of open tag
+        ? [Acc, false, Rest]
+        : ParseOneAttr<S> extends infer AttrRes
+          ? [AttrRes] extends [never]
+            ? never
+            : AttrRes extends [infer A extends Attr<any, any>, infer RestNext extends string]
+              ? ParseAttrs<RestNext, readonly [...Acc, A]>
+              : never
+          : never
 
 // ---------- Open tag parsing ----------
 type ParseOpenTag<
@@ -125,13 +129,16 @@ type ParseOpenTag<
   S extends `<${infer AfterLt}`
     ? ReadUntil<TrimLeft<AfterLt>, DelimName> extends [infer T extends string, infer Rest1 extends string]
       ? T extends '' ? never
-        : ParseAttrs<Rest1> extends [infer As extends readonly Attr<any, any>[], infer Rest2 extends string]
-          ? // `<tag/>` / `<tag />` だけ属性直後が `/…`。`${string}/>${string}` は `">\\n  <` にも誤マッチするので禁止
-            TrimLeft<Rest1> extends `/${string}`
-            ? [T, As, true, Rest2]
-            : IsVoid<T> extends true // implicit self-close by void tag
-              ? [T, As, true, Rest2]
-              : [T, As, false, Rest2]
+        : ParseAttrs<Rest1> extends infer AttrsRes
+          ? [AttrsRes] extends [never]
+            ? never
+            : AttrsRes extends [infer As extends readonly Attr<any, any>[], infer SelfSyntax extends boolean, infer Rest2 extends string]
+              ? SelfSyntax extends true // self-close syntactically（属性あり `<tag a="1"/>` も対応）
+                ? [T, As, true, Rest2]
+                : IsVoid<T> extends true // implicit self-close by void tag
+                  ? [T, As, true, Rest2]
+                  : [T, As, false, Rest2]
+              : never
           : never
       : never
     : never
@@ -164,27 +171,35 @@ type ParseNodesStep<
   Acc extends readonly Node[]
 > =
   TrimLeft<S> extends `<${string}`
-    ? ParseOpenTag<TrimLeft<S>> extends [
-        infer T extends string,
-        infer As extends readonly Attr<any, any>[],
-        infer Self extends boolean,
-        infer RestAfterOpen extends string
-      ]
-      ? Self extends true
-        ? ParseNodes<
-            RestAfterOpen,
-            StopOnTag,
-            readonly [...Acc, ElementNode<T, As, []>]
-          >
-        : ParseNodes<RestAfterOpen, T> extends [
-            infer Kids extends readonly Node[],
-            infer RestAfterChildren extends string
+    ? ParseOpenTag<TrimLeft<S>> extends infer OpenRes
+      ? [OpenRes] extends [never]
+        ? never
+        : OpenRes extends [
+            infer T extends string,
+            infer As extends readonly Attr<any, any>[],
+            infer Self extends boolean,
+            infer RestAfterOpen extends string
           ]
-          ? ParseNodes<
-              RestAfterChildren,
-              StopOnTag,
-              readonly [...Acc, ElementNode<T, As, Kids>]
-            >
+          ? Self extends true
+            ? ParseNodes<
+                RestAfterOpen,
+                StopOnTag,
+                readonly [...Acc, ElementNode<T, As, []>]
+              >
+            : ParseNodes<RestAfterOpen, T> extends infer ChildRes
+              ? [ChildRes] extends [never]
+                ? never
+                : ChildRes extends [
+                    infer Kids extends readonly Node[],
+                    infer RestAfterChildren extends string
+                  ]
+                  ? ParseNodes<
+                      RestAfterChildren,
+                      StopOnTag,
+                      readonly [...Acc, ElementNode<T, As, Kids>]
+                    >
+                  : never
+              : never
           : never
       : never
     : ParseRawTextUntilLt<S> extends [
@@ -200,31 +215,34 @@ type ParseNodes<
   Acc extends readonly Node[] = []
 > =
   TrimLeft<S> extends ''
-    ? [Acc, '']
-    : StopOnTag extends string
-      ? TrimLeft<S> extends `</${string}`
-        ? ParseCloseTag<S> extends [
-            infer N extends string,
-            infer RestAfterClose extends string
-          ]
-          ? N extends StopOnTag
-            ? [Acc, RestAfterClose]
-            : never
+    ? StopOnTag extends string
+      ? never // 閉じタグ不足
+      : [Acc, '']
+    : TrimLeft<S> extends `</${string}`
+      ? StopOnTag extends string
+        ? ParseCloseTag<S> extends infer CloseRes
+          ? [CloseRes] extends [never]
+            ? never
+            : CloseRes extends [
+                infer N extends string,
+                infer RestAfterClose extends string
+              ]
+              ? N extends StopOnTag
+                ? [Acc, RestAfterClose]
+                : never // 閉じタグ不一致
+              : never
           : never
-        : ParseNodesStep<S, StopOnTag, Acc>
-      : TrimLeft<S> extends `</${string}`
-        ? ParseCloseTag<S> extends [
-            infer _N extends string,
-            infer RestAfterClose extends string
-          ]
-          ? ParseNodes<RestAfterClose, null, Acc>
-          : never
-        : ParseNodesStep<S, StopOnTag, Acc>
+        : never // トップレベルの余剰閉じタグ
+      : ParseNodesStep<S, StopOnTag, Acc>
 
 // ---------- Top-level document ----------
 export type ParseHTML<S extends string> =
-  ParseNodes<TrimLeft<S>, null> extends [infer Kids extends readonly Node[], infer _Rest]
-    ? Document<Kids>
+  ParseNodes<TrimLeft<S>, null> extends infer DocRes
+    ? [DocRes] extends [never]
+      ? never
+      : DocRes extends [infer Kids extends readonly Node[], infer _Rest]
+        ? Document<Kids>
+        : never
     : never
 
 // =========================================================
@@ -276,3 +294,10 @@ type InputAttrs = AST2['children'][0] extends ElementNode<'input', infer A, any>
 type T12 = Expect<
   Equal<InputAttrs, readonly [Attr<'disabled', true>, Attr<'type', 'text'>]>
 >
+
+// 属性付き自己終了タグ・閉じタグ不一致
+type HTML3 = `<div><icon name="star"/><p>ok</p></div>`
+type AST3 = ParseHTML<HTML3>
+type Div3Kids = AST3['children'][0] extends ElementNode<'div', any, infer C> ? C : never
+type T13 = Expect<Equal<Div3Kids['length'], 2>>
+type T14 = Expect<Equal<ParseHTML<'<div><span></div>'>, never>>

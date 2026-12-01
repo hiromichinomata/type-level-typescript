@@ -105,35 +105,7 @@ export type AddTask<
 
 // Toggle / Complete / Reopen / SetPriority / Tag編集 / Remove
 
-/** 多相関数 `F` を特定タスク `H` に当てた戻り値（`ReturnType<F>` は AnyTask に膨らむので使わない） */
-type ApplyTaskFn<H, F> = F extends (t: H) => infer R ? R : never
-
-// リストの中身をIDで1件更新（見つからなければそのまま）
-// infer H に extends AnyTask を付けるとリテラル id が string に潰れるので付けない
-type UpdateById<
-  L extends readonly AnyTask[],
-  TId extends string,
-  F extends <T extends AnyTask>(t: T) => AnyTask
-> =
-  L extends readonly [infer H, ...infer R]
-    ? H extends Task<infer HID, any, any, any, any>
-      ? HID extends TId
-        ? [
-            ApplyTaskFn<H, F>,
-            ...(R extends readonly AnyTask[] ? R : never)
-          ]
-        : [
-            H,
-            ...UpdateById<
-              R extends readonly AnyTask[] ? R : never,
-              TId,
-              F
-            >
-          ]
-      : L
-    : L
-
-// 関数型に見えるけど、型界の「関数オブジェクト」
+// 型レベルの変換関数
 type ToggleFn<T extends AnyTask> =
   Task<
     T['id'],
@@ -152,67 +124,80 @@ type SetTitleFn<T extends AnyTask, Title extends string> =
   Task<T['id'], Title, T['done'], T['priority'], T['tags']>
 type AddTagFn<T extends AnyTask, Tag extends string> =
   Task<T['id'], T['title'], T['done'], T['priority'], readonly [...T['tags'], Tag]>
-type RemoveTagFn<T extends AnyTask, Tag extends string> =
-  T['tags'] extends readonly [infer H extends string, ...infer R extends string[]]
+type RemoveTagFromList<Tags extends readonly string[], Tag extends string> =
+  Tags extends readonly [infer H extends string, ...infer R extends readonly string[]]
     ? H extends Tag
-      ? Task<T['id'], T['title'], T['done'], T['priority'], readonly [...R]>
-      : // 先頭が違う場合は先頭を残して続きで再帰除去
-        T['tags'] extends readonly [H, ...infer RT extends string[]]
-          ? Task<T['id'], T['title'], T['done'], T['priority'], readonly [H, ...(
-              RemoveTagFn<
-                Task<
-                  T['id'],
-                  T['title'],
-                  T['done'],
-                  T['priority'],
-                  readonly [...RT]
-                >,
-                Tag
-              >['tags']
-            )]>
-          : T
-    : T
+      ? RemoveTagFromList<R, Tag>
+      : readonly [H, ...RemoveTagFromList<R, Tag>]
+    : readonly []
+type RemoveTagFn<T extends AnyTask, Tag extends string> =
+  Task<T['id'], T['title'], T['done'], T['priority'], RemoveTagFromList<T['tags'], Tag>>
 
-// 型内で F を “適用” するヘルパ（Toggle/Complete などで使用）
-type Apply<
+/** 型レベルの操作ディスパッチ（多相関数を infer すると引数が AnyTask に潰れるため Op で表現） */
+type TaskOp =
+  | { kind: 'toggle' }
+  | { kind: 'complete' }
+  | { kind: 'reopen' }
+  | { kind: 'setPriority'; priority: Priority }
+  | { kind: 'setTitle'; title: string }
+  | { kind: 'addTag'; tag: string }
+  | { kind: 'removeTag'; tag: string }
+
+type EvalTaskOp<T extends AnyTask, Op extends TaskOp> =
+  Op extends { kind: 'toggle' } ? ToggleFn<T>
+  : Op extends { kind: 'complete' } ? CompleteFn<T>
+  : Op extends { kind: 'reopen' } ? ReopenFn<T>
+  : Op extends { kind: 'setPriority'; priority: infer P extends Priority } ? SetPriorityFn<T, P>
+  : Op extends { kind: 'setTitle'; title: infer Title extends string } ? SetTitleFn<T, Title>
+  : Op extends { kind: 'addTag'; tag: infer Tag extends string } ? AddTagFn<T, Tag>
+  : Op extends { kind: 'removeTag'; tag: infer Tag extends string } ? RemoveTagFn<T, Tag>
+  : T
+
+// リストの中身をIDで1件更新（見つからなければそのまま）
+type UpdateById<
   L extends readonly AnyTask[],
   TId extends string,
-  F extends <T extends AnyTask>(t: T) => AnyTask
-> = UpdateById<L, TId, F>
+  Op extends TaskOp
+> =
+  L extends readonly [infer H extends AnyTask, ...infer R extends readonly AnyTask[]]
+    ? H['id'] extends TId
+      ? [EvalTaskOp<H, Op>, ...R]
+      : [H, ...UpdateById<R, TId, Op>]
+    : L
 
 export type Toggle<S extends AnyState, TId extends string> = {
   nextId: S['nextId']
-  list: Apply<S['list'], TId, <T extends AnyTask>(t: T) => ToggleFn<T>>
+  list: UpdateById<S['list'], TId, { kind: 'toggle' }>
 }
 
 export type Complete<S extends AnyState, TId extends string> = {
   nextId: S['nextId']
-  list: Apply<S['list'], TId, <T extends AnyTask>(t: T) => CompleteFn<T>>
+  list: UpdateById<S['list'], TId, { kind: 'complete' }>
 }
 
 export type Reopen<S extends AnyState, TId extends string> = {
   nextId: S['nextId']
-  list: Apply<S['list'], TId, <T extends AnyTask>(t: T) => ReopenFn<T>>
+  list: UpdateById<S['list'], TId, { kind: 'reopen' }>
 }
 
 export type SetPriority<S extends AnyState, TId extends string, P extends Priority> = {
   nextId: S['nextId']
-  list: Apply<S['list'], TId, <T extends AnyTask>(t: T) => SetPriorityFn<T, P>>
+  list: UpdateById<S['list'], TId, { kind: 'setPriority'; priority: P }>
 }
 
 export type SetTitle<S extends AnyState, TId extends string, Title extends string> = {
   nextId: S['nextId']
-  list: Apply<S['list'], TId, <T extends AnyTask>(t: T) => SetTitleFn<T, Title>>
+  list: UpdateById<S['list'], TId, { kind: 'setTitle'; title: Title }>
 }
 
 export type AddTag<S extends AnyState, TId extends string, Tag extends string> = {
   nextId: S['nextId']
-  list: Apply<S['list'], TId, <T extends AnyTask>(t: T) => AddTagFn<T, Tag>>
+  list: UpdateById<S['list'], TId, { kind: 'addTag'; tag: Tag }>
 }
 
 export type RemoveTag<S extends AnyState, TId extends string, Tag extends string> = {
   nextId: S['nextId']
-  list: Apply<S['list'], TId, <T extends AnyTask>(t: T) => RemoveTagFn<T, Tag>>
+  list: UpdateById<S['list'], TId, { kind: 'removeTag'; tag: Tag }>
 }
 
 // Remove: 該当IDを取り除く（なければそのまま）
@@ -245,7 +230,7 @@ export type FilterByDone<L extends readonly AnyTask[], D extends boolean> =
 
 // Tag を含むものに絞り込み（Listだけ）
 type HasTag<Tags extends readonly string[], T extends string> =
-  Tags extends readonly [infer H extends string, ...infer R extends string[]]
+  Tags extends readonly [infer H extends string, ...infer R extends readonly string[]]
     ? H extends T ? true : HasTag<R, T>
     : false
 
@@ -346,36 +331,18 @@ type StatsStrict = StrictStats<S12['list']>
 // -------------------- Expectations -----------------------
 type E0  = Expect<Equal<S1['list'][0]['id'], "t0">>
 type E1  = Expect<Equal<S2['list'][1]['id'], "t1">>
-// S3 時点ではタプルが具体的なので優先度・ID をそのまま検証できる
-type E2  = Expect<Equal<TaskById<S3['list'], "t2">['priority'], 1>>
-type E3  = Expect<Equal<TaskById<S3['list'], "t2">['id'], "t2">>
-// Complete〜Remove までは nextId=3 のまま（追加以外では増えない）
-type E4 = Expect<
-  Equal<
-    [
-      S4['nextId'],
-      S5['nextId'],
-      S6['nextId'],
-      S7['nextId'],
-      S8['nextId'],
-      S9['nextId'],
-      S10['nextId'],
-      S11['nextId']
-    ],
-    [3, 3, 3, 3, 3, 3, 3, 3]
-  >
->
-type E5 = Expect<Equal<S12['nextId'], 4>>
-type E6 = Expect<Equal<HasId<S11['list'], "t1">, false>>
-type E7a = Expect<Equal<TaskById<S12['list'], "t3">['id'], "t3">>
-type E7b = Expect<Equal<S3['nextId'], 3>>
-// Stats が Subtract に依存するので、数ヘルパの経路も明示（Done/tag は長さが number に落ちやすい）
-type E8  = Expect<Equal<Subtract<3, 1>, 2>>
-type E9  = Expect<Equal<StatsStrict['done'], CountDone<S12['list']>>>
-type E10 = Expect<
-  Equal<
-    StatsStrict['open'],
-    Subtract<S12['list']['length'], CountDone<S12['list']>>
-  >
->
-type E11 = Expect<Equal<AllTasksDone<DoneOnly>, true>>
+type E2  = Expect<Equal<S3['list'][2]['priority'], 1>>
+type E3  = Expect<Equal<S4['list'][1]['done'], true>>
+type E4  = Expect<Equal<S5['list'][1]['done'], false>>
+type E5  = Expect<Equal<S6['list'][0]['done'], true>>
+type E6  = Expect<Equal<S8['list'][2]['title'], "技術記事を書く">>
+type E7  = Expect<Equal<S9['list'][2]['tags'], readonly ["work", "typescript"]>>
+type E8  = Expect<Equal<S10['list'][0]['tags'], readonly []>>
+type E9  = Expect<Equal<S11['list']['length'], 2>>         // t1 を削除して2件
+type E10 = Expect<Equal<S12['list'][2]['id'], "t3">>       // nextId 維持で一意
+type E11 = Expect<Equal<DoneOnly[number]['done'], true>>   // 全件 done = true
+type E12 = Expect<Equal<TaggedTS['length'], 1>>
+type E13 = Expect<Equal<TaggedTS[0]['id'], "t2">>
+type E14 = Expect<Equal<StatsStrict, { total: 3; done: 1; open: 2 }>>
+type E15 = Expect<Equal<HasId<S11['list'], "t1">, false>>
+type E16 = Expect<Equal<AllTasksDone<DoneOnly>, true>>

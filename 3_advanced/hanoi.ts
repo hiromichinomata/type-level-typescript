@@ -81,7 +81,7 @@ type Pop<R extends readonly number[]> =
     : never // 空からは取り出せない → never で不正検知
 
 type CanPlace<R extends readonly number[], D extends number> =
-  R extends [] ? true
+  R extends readonly [] ? true
   : Top<R> extends infer T extends number
     ? (Lt<D, T> extends true ? true : false)
     : false
@@ -112,23 +112,28 @@ type _AfterPush<Mid extends State, T extends Peg, Disk extends number> =
 
 // 1手適用（不正なら never）
 type ApplyMove<S extends State, F extends Peg, T extends Peg> =
-  Pop<F extends 'A' ? S['A'] : F extends 'B' ? S['B'] : S['C']> extends
-    [infer FromRest extends readonly number[], infer Disk extends number]
-      ? Readonly<{
-          A: F extends 'A' ? FromRest : S['A']
-          B: F extends 'B' ? FromRest : S['B']
-          C: F extends 'C' ? FromRest : S['C']
-        }> extends infer Mid extends State
-        ? _AfterPush<Mid, T, Disk>
+  [S] extends [never] ? never
+  : Pop<S[F]> extends infer PopRes
+    ? [PopRes] extends [never]
+      ? never
+      : PopRes extends [infer FromRest extends readonly number[], infer Disk extends number]
+        ? Readonly<{
+            A: F extends 'A' ? FromRest : S['A']
+            B: F extends 'B' ? FromRest : S['B']
+            C: F extends 'C' ? FromRest : S['C']
+          }> extends infer Mid extends State
+          ? _AfterPush<Mid, T, Disk>
+          : never
         : never
-      : never
+    : never
 
 // 複数手の適用
 type ApplyMoves<S extends State, M extends readonly Move<any, any>[]> =
-  M extends readonly [infer H, ...infer R]
+  [S] extends [never] ? never
+  : M extends readonly [infer H, ...infer R extends readonly Move<any, any>[]]
     ? H extends Move<infer F extends Peg, infer T extends Peg>
-      ? ApplyMoves<ApplyMove<S, F, T>, R extends readonly Move<any, any>[] ? R : []>
-      : S
+      ? ApplyMoves<ApplyMove<S, F, T>, R>
+      : never
     : S
 
 // ---------- Solver（型だけで解く） ----------
@@ -175,7 +180,9 @@ type C2 = Expect<Equal<M2['length'], Pow2MinusOne<2>>>   // 3
 type C3 = Expect<Equal<M3['length'], Pow2MinusOne<3>>>   // 7
 type C4 = Expect<Equal<M4['length'], Pow2MinusOne<4>>>   // 15
 
-// ルール違反の検知（大きい→小さいへ直接は置けない）
+// ルール違反の検知（大きい→小さいへ直接は置けない / 空ペグからは取り出せない）
 type Bad1 = ApplyMove<InitState<2, 'A'>, 'A', 'B'>       // OK（1 を Bへ）
 type Bad2 = ApplyMove<Bad1, 'A', 'B'>                    // NG：2 を 1 の上に置く
 type T6 = Expect<Equal<Bad2, never>>
+type BadEmpty = ApplyMove<InitState<2, 'A'>, 'B', 'C'>   // NG：空ペグ B から取る
+type T7 = Expect<Equal<BadEmpty, never>>
